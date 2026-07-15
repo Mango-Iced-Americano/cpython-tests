@@ -254,6 +254,265 @@ with check("ThreadPoolExecutor submit"):
         assert fut2.result(timeout=5.0) == 4
 
 
+# --- High contention stress ---
+with check("high contention 20 threads 1 lock"):
+    lock = threading.Lock()
+    counter = [0]
+
+    def contending_worker():
+        for _ in range(1000):
+            lock.acquire()
+            counter[0] += 1
+            lock.release()
+
+    threads = [threading.Thread(target=contending_worker) for _ in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+    assert all(not t.is_alive() for t in threads)
+    assert counter[0] == 20 * 1000, counter[0]
+
+# --- Lock timeout patterns ---
+with check("lock acquire nonblocking try-lock"):
+    lock = threading.Lock()
+    lock.acquire()
+    acquired = lock.acquire(blocking=False)
+    assert not acquired
+    lock.release()
+    acquired2 = lock.acquire(blocking=False)
+    assert acquired2
+    lock.release()
+
+with check("lock acquire with timeout"):
+    lock = threading.Lock()
+    lock.acquire()
+    t0 = time.time()
+    acquired = lock.acquire(timeout=0.1)
+    elapsed = time.time() - t0
+    assert not acquired
+    assert 0.05 < elapsed < 2.0, f"timeout took {elapsed:.2f}s"
+    lock.release()
+
+# --- Thread stack size ---
+with check("threading.stack_size"):
+    try:
+        sz = threading.stack_size()
+        assert sz > 0 or sz == 0  # 0 means default
+    except (ValueError, RuntimeError):
+        pass  # stack size query may not be supported
+
+# --- Thread identification ---
+with check("threading.current_thread main_thread enumerate"):
+    ct = threading.current_thread()
+    mt = threading.main_thread()
+    assert ct is mt
+    all_threads = threading.enumerate()
+    assert ct in all_threads
+    assert mt in all_threads
+
+with check("thread name and ident"):
+    def named_worker():
+        pass
+    t = threading.Thread(target=named_worker, name="MyThread")
+    t.start()
+    t.join(timeout=5.0)
+    assert t.name == "MyThread"
+    assert t.ident is not None
+    assert t.ident != threading.current_thread().ident
+
+# --- Timer with cancel ---
+with check("threading.Timer cancel before execution"):
+    results = []
+    def timer_func():
+        results.append("fired")
+    timer = threading.Timer(5.0, timer_func)
+    timer.start()
+    timer.cancel()
+    timer.join(timeout=1.0)
+    assert results == [], results
+
+with check("threading.Timer execute"):
+    results = []
+    def timer_func():
+        results.append("fired")
+    timer = threading.Timer(0.05, timer_func)
+    timer.start()
+    timer.join(timeout=2.0)
+    assert results == ["fired"], results
+
+# --- Deep thread spawn ---
+with check("nested thread spawn 3 levels"):
+    results = []
+
+    def level3():
+        results.append("L3")
+
+    def level2():
+        t = threading.Thread(target=level3)
+        t.start()
+        t.join(timeout=5.0)
+        results.append("L2")
+
+    def level1():
+        t = threading.Thread(target=level2)
+        t.start()
+        t.join(timeout=5.0)
+        results.append("L1")
+
+    t = threading.Thread(target=level1)
+    t.start()
+    t.join(timeout=10.0)
+    assert results == ["L3", "L2", "L1"], results
+
+# --- Exception in thread isolated ---
+with check("exception in thread does not crash main"):
+    error_log = []
+
+    def bad_worker():
+        try:
+            raise RuntimeError("thread-error")
+        except RuntimeError:
+            error_log.append("caught-in-thread")
+
+    t = threading.Thread(target=bad_worker)
+    t.start()
+    t.join(timeout=5.0)
+    assert error_log == ["caught-in-thread"]
+    # Main thread still alive and well
+    assert True
+
+# --- Join with timeout ---
+with check("join with timeout and is_alive"):
+    started = threading.Event()
+    keep_going = threading.Event()
+
+    def slow_worker():
+        started.set()
+        keep_going.wait()
+
+    t = threading.Thread(target=slow_worker)
+    t.start()
+    assert started.wait(timeout=5.0)
+    t.join(timeout=0.1)
+    assert t.is_alive()
+    keep_going.set()
+    t.join(timeout=5.0)
+    assert not t.is_alive()
+
+# --- Large Queue stress ---
+with check("Queue 10000 items stress"):
+    q = queue.Queue()
+    N = 10000
+
+    def producer():
+        for i in range(N):
+            q.put(i)
+
+    def consumer():
+        results = []
+        for _ in range(N):
+            results.append(q.get(timeout=10.0))
+        return results
+
+    consumer_results = []
+    def wrapped_consumer():
+        consumer_results.extend(consumer())
+
+    tp = threading.Thread(target=producer)
+    tc = threading.Thread(target=wrapped_consumer)
+    tc.start()
+    tp.start()
+    tp.join(timeout=10.0)
+    tc.join(timeout=10.0)
+    assert len(consumer_results) == N
+    assert consumer_results == list(range(N))
+
+# --- Barrier timeout ---
+with check("Barrier timeout behavior"):
+    try:
+        barrier = threading.Barrier(3)
+    except AttributeError:
+        raise SkipTest("Barrier not available")
+
+    results = []
+
+    def passer():
+        try:
+            barrier.wait(timeout=0.1)
+        except threading.BrokenBarrierError:
+            results.append("broken")
+
+    t = threading.Thread(target=passer)
+    t.start()
+    t.join(timeout=5.0)
+    assert "broken" in results
+
+# --- ThreadPoolExecutor stress ---
+with check("ThreadPoolExecutor many tasks"):
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+    except ImportError:
+        raise SkipTest("concurrent.futures not available")
+
+    with ThreadPoolExecutor(max_workers=4) as exe:
+        futures = [exe.submit(lambda x=x: x * x) for x in range(100)]
+        results = [f.result(timeout=5.0) for f in futures]
+        assert results == [x * x for x in range(100)]
+
+with check("ThreadPoolExecutor map"):
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+    except ImportError:
+        raise SkipTest("concurrent.futures not available")
+
+    with ThreadPoolExecutor(max_workers=4) as exe:
+        results = list(exe.map(lambda x: x * 2, range(50)))
+        assert results == [x * 2 for x in range(50)]
+
+# --- Daemon thread termination ---
+with check("daemon thread does not block exit"):
+    import threading as thr_module
+
+    started = thr_module.Event()
+    def daemon():
+        started.set()
+        while True:
+            time.sleep(0.01)
+
+    t = thr_module.Thread(target=daemon, daemon=True)
+    t.start()
+    assert started.wait(timeout=5.0)
+    # Don't join daemon thread - it won't finish
+    # Just verify it was created and running
+    assert t.is_alive()
+
+# --- Condition with multiple waiters ---
+with check("Condition multiple waiters"):
+    cond = threading.Condition()
+    results = []
+
+    def waiter(n):
+        with cond:
+            results.append(f"w{n}-wait")
+            cond.wait(timeout=5.0)
+            results.append(f"w{n}-done")
+
+    threads = [threading.Thread(target=waiter, args=(i,)) for i in range(3)]
+    for t in threads:
+        t.start()
+    time.sleep(0.1)
+    with cond:
+        cond.notify_all()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert len(results) == 6, results
+    assert results.count("w0-wait") == 1
+    assert results.count("w1-wait") == 1
+    assert results.count("w2-wait") == 1
+    assert all("done" in r for r in results[3:]), results
+
+
 if fail == 0:
     print(f"{GREEN}{PREFIX} RESULT PASS{RESET}", flush=True)
 else:

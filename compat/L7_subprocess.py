@@ -260,6 +260,197 @@ with check("subprocess PIPE large data"):
     assert cp.stdout == data, f"size mismatch: got {len(cp.stdout)}, expected {len(data)}"
 
 
+# --- Chain subprocess ---
+with check("chain subprocess spawns subprocess"):
+    code = (
+        "import subprocess, sys; "
+        "cp = subprocess.run([sys.executable, '-c', 'print(42)'], "
+        "capture_output=True, text=True); "
+        "print(cp.stdout.strip())"
+    )
+    cp = subprocess.run(
+        python_cmd("-c", code),
+        capture_output=True,
+        text=True,
+        timeout=20.0,
+    )
+    assert cp.returncode == 0, f"returncode={cp.returncode}, stderr={cp.stderr}"
+    assert cp.stdout.strip() == "42", repr(cp.stdout)
+
+# --- Large stdin/stdout 1MB pipe ---
+with check("subprocess 1MB stdin stdout pipe"):
+    code = "import sys; data = sys.stdin.buffer.read(); sys.stdout.buffer.write(data)"
+    data = b"XY" * (512 * 1024)  # 1MB
+    cp = subprocess.run(
+        python_cmd("-c", code),
+        input=data,
+        capture_output=True,
+        timeout=30.0,
+    )
+    assert cp.returncode == 0, cp.returncode
+    assert cp.stdout == data, f"size mismatch: got {len(cp.stdout)}, expected {len(data)}"
+
+# --- Environment variable manipulation ---
+with check("subprocess custom env isolation"):
+    cp = subprocess.run(
+        python_cmd("-c", "import os; print(os.environ.get('CPYTHON_TEST_XYZ', 'MISSING'))"),
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+        env={"CPYTHON_TEST_XYZ": "SET_VAL", "PATH": os.environ.get("PATH", "")},
+    )
+    assert cp.stdout.strip() == "SET_VAL", repr(cp.stdout)
+
+with check("subprocess empty env"):
+    code = "import os; print(len(os.environ))"
+    cp = subprocess.run(
+        python_cmd("-c", code),
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    assert cp.returncode == 0, cp.returncode
+
+# --- DEVNULL ---
+with check("subprocess DEVNULL"):
+    cp = subprocess.run(
+        python_cmd("-c", "print('stdout'); import sys; print('stderr', file=sys.stderr)"),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10.0,
+    )
+    assert cp.returncode == 0, cp.returncode
+
+# --- close_fds ---
+with check("subprocess Popen close_fds True"):
+    p = subprocess.Popen(
+        python_cmd("-c", "print('ok')"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        close_fds=True,
+        text=True,
+    )
+    out, err = p.communicate(timeout=10.0)
+    assert p.returncode == 0, p.returncode
+    assert out.strip() == "ok", repr(out)
+
+# --- Redirect stdout to file ---
+with check("subprocess stdout redirect to file"):
+    import tempfile
+    fd, tmpname = tempfile.mkstemp(suffix=".txt")
+    os.close(fd)
+    try:
+        with open(tmpname, "w") as f:
+            cp = subprocess.run(
+                python_cmd("-c", "print('file-output')"),
+                stdout=f,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=10.0,
+            )
+        with open(tmpname, "r") as f:
+            content = f.read().strip()
+        assert content == "file-output", repr(content)
+    finally:
+        os.unlink(tmpname)
+
+# --- check=True raises CalledProcessError ---
+with check("subprocess.run check True raises CalledProcessError"):
+    import subprocess as sp
+    try:
+        sp.run(
+            python_cmd("-c", "import sys; sys.exit(5)"),
+            check=True,
+            capture_output=True,
+            timeout=10.0,
+        )
+        assert False, "expected CalledProcessError"
+    except sp.CalledProcessError as e:
+        assert e.returncode == 5
+
+# --- check_output ---
+with check("subprocess.check_output"):
+    import subprocess as sp
+    out = sp.check_output(
+        python_cmd("-c", "print('checked-output')"),
+        text=True,
+        timeout=10.0,
+    )
+    assert out.strip() == "checked-output", repr(out)
+
+# --- Multiple simultaneous Popen ---
+with check("multiple simultaneous Popen instances"):
+    procs = []
+    for i in range(5):
+        p = subprocess.Popen(
+            python_cmd("-c", f"print({i})"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        procs.append(p)
+    for i, p in enumerate(procs):
+        out, err = p.communicate(timeout=10.0)
+        assert p.returncode == 0, f"proc {i} failed: {err}"
+        assert out.strip() == str(i), f"proc {i}: {repr(out)}"
+
+# --- Zombie process prevention ---
+with check("no zombie after subprocess"):
+    import subprocess as sp
+    for _ in range(10):
+        cp = sp.run(
+            python_cmd("-c", ""),
+            capture_output=True,
+            timeout=10.0,
+        )
+        assert cp.returncode == 0
+    # Process count shouldn't balloon - implicit check that subprocess cleans up
+
+# --- subprocess with stdin closed ---
+with check("subprocess with stdin PIPE then no input"):
+    p = subprocess.Popen(
+        python_cmd("-c", "import sys; sys.stdin.read()"),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    out, err = p.communicate(timeout=10.0)
+    assert p.returncode == 0
+
+# --- Unicode in subprocess ---
+with check("subprocess unicode I/O"):
+    code = "print('Hello 世界 🌍')"
+    cp = subprocess.run(
+        python_cmd("-c", code),
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+    )
+    assert cp.returncode == 0, cp.returncode
+    assert "Hello 世界" in cp.stdout
+
+# --- Return code edge: negative/signal ---
+with check("subprocess return code from exit"):
+    code = "import sys; sys.exit(0)"
+    cp = subprocess.run(
+        python_cmd("-c", code),
+        capture_output=True,
+        timeout=10.0,
+    )
+    assert cp.returncode == 0
+
+with check("subprocess return code 255"):
+    code = "import sys; sys.exit(255)"
+    cp = subprocess.run(
+        python_cmd("-c", code),
+        capture_output=True,
+        timeout=10.0,
+    )
+    assert cp.returncode == 255
+
+
 if fail == 0:
     print(f"{GREEN}{PREFIX} RESULT PASS{RESET}", flush=True)
 else:

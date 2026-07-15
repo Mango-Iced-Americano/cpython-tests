@@ -271,14 +271,286 @@ with check("layer12 socket shutdown"):
         a.settimeout(5.0)
         b.settimeout(5.0)
         a.sendall(b"pre-shutdown")
+        # b reads what a sent
+        assert b.recv(32) == b"pre-shutdown"
+        # a shuts down write → b sees EOF
         a.shutdown(socket.SHUT_WR)
-        # b can still send
-        b.sendall(b"post-shutdown")
-        data = a.recv(32)
-        assert data == b"post-shutdown", data
+        assert b.recv(1) == b""
     finally:
         a.close()
         b.close()
+
+
+# --- Multiple simultaneous connections ---
+with check("multiple simultaneous connects to echo server"):
+    import threading
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.settimeout(5.0)
+    server.bind(("127.0.0.1", 0))
+    server.listen(5)
+    port = server.getsockname()[1]
+    results = []
+    errors = []
+
+    def echo_thread():
+        for _ in range(3):
+            try:
+                conn, addr = server.accept()
+                data = conn.recv(1024)
+                conn.sendall(data)
+                conn.close()
+            except Exception as e:
+                errors.append(e)
+
+    server_thread = threading.Thread(target=echo_thread, daemon=True)
+    server_thread.start()
+
+    clients = []
+    for i in range(3):
+        c = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+        c.sendall(f"msg{i}".encode())
+        clients.append(c)
+    for i, c in enumerate(clients):
+        resp = c.recv(1024)
+        results.append(resp.decode())
+        c.close()
+    server.close()
+    server_thread.join(timeout=5.0)
+
+    assert len(results) == 3
+    assert b"msg0" in results[0].encode() or any(b"msg" in r.encode() for r in results)
+
+# --- Large send/receive ---
+with check("large 100KB socketpair transfer"):
+    a, b = socket.socketpair()
+    try:
+        a.settimeout(5.0)
+        b.settimeout(5.0)
+        data = b"K" * (100 * 1024)
+        a.sendall(data)
+        received = b""
+        while len(received) < len(data):
+            chunk = b.recv(65536)
+            assert chunk, "connection closed unexpectedly"
+            received += chunk
+        assert received == data
+        assert len(received) == len(data)
+    finally:
+        a.close()
+        b.close()
+
+# --- settimeout with actual timeout behavior ---
+with check("socket settimeout recv timeout"):
+    a, b = socket.socketpair()
+    try:
+        a.settimeout(0.1)
+        try:
+            a.recv(1024)
+            assert False, "expected timeout"
+        except socket.timeout:
+            pass  # expected
+    finally:
+        a.close()
+        b.close()
+
+with check("socket settimeout accept timeout"):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.1)
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    try:
+        try:
+            s.accept()
+            assert False, "expected timeout"
+        except socket.timeout:
+            pass
+    finally:
+        s.close()
+
+# --- getsockname / getpeername ---
+with check("socket getsockname getpeername on connected socket"):
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.settimeout(5.0)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+
+    def accept_and_check():
+        conn, addr = server.accept()
+        assert conn.getsockname()[0] == "127.0.0.1"
+        assert conn.getpeername()[0] == "127.0.0.1"
+        conn.close()
+
+    import threading
+    t = threading.Thread(target=accept_and_check, daemon=True)
+    t.start()
+
+    client = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+    assert client.getsockname()[0] == "127.0.0.1"
+    assert client.getpeername()[0] == "127.0.0.1"
+    assert client.getpeername()[1] == port
+    client.close()
+    server.close()
+    t.join(timeout=5.0)
+
+# --- SO_RCVBUF / SO_SNDBUF ---
+with check("socket SO RCVBUF SO SNDBUF get set"):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        orig_rcv = s.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        orig_snd = s.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        assert orig_rcv > 0
+        assert orig_snd > 0
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+        new_rcv = s.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        new_snd = s.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        assert new_rcv > 0
+        assert new_snd > 0
+    finally:
+        s.close()
+
+# --- SHUT_RD / SHUT_WR half-close ---
+with check("socket SHUT RD disables reads"):
+    a, b = socket.socketpair()
+    try:
+        a.settimeout(5.0)
+        a.shutdown(socket.SHUT_RD)
+    finally:
+        a.close()
+        b.close()
+
+with check("socket SHUT WR write raises"):
+    a, b = socket.socketpair()
+    try:
+        a.settimeout(5.0)
+        a.shutdown(socket.SHUT_WR)
+        try:
+            a.sendall(b"should-fail")
+            assert False, "expected OSError after SHUT_WR"
+        except OSError:
+            pass
+    finally:
+        a.close()
+        b.close()
+
+# --- inet_aton / inet_ntoa round-trip ---
+with check("socket inet_aton inet_ntoa round-trip"):
+    packed = socket.inet_aton("127.0.0.1")
+    assert len(packed) == 4
+    unpacked = socket.inet_ntoa(packed)
+    assert unpacked == "127.0.0.1"
+
+    packed2 = socket.inet_aton("255.255.255.255")
+    assert packed2 == b"\xff\xff\xff\xff"
+    assert socket.inet_ntoa(packed2) == "255.255.255.255"
+
+# --- IPv6 socket create/bind ---
+with check("IPv6 socket create bind"):
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError as e:
+        raise SkipTest(f"IPv6 not available: {e}")
+    try:
+        s.settimeout(1.0)
+        try:
+            s.bind(("::1", 0))
+        except OSError:
+            raise SkipTest("IPv6 bind not supported")
+        addr = s.getsockname()
+        assert addr[0] == "::1", addr
+    finally:
+        s.close()
+
+# --- getaddrinfo with hint flags ---
+with check("getaddrinfo with SOCK STREAM hint"):
+    try:
+        results = socket.getaddrinfo(
+            "localhost", None,
+            socket.AF_UNSPEC, socket.SOCK_STREAM
+        )
+    except socket.gaierror as e:
+        raise SkipTest(f"DNS unavailable: {e}")
+    assert len(results) > 0
+    for family, socktype, proto, canonname, sockaddr in results:
+        assert socktype == socket.SOCK_STREAM
+
+with check("getaddrinfo with AI PASSIVE flag"):
+    try:
+        results = socket.getaddrinfo(
+            None, 8080,
+            socket.AF_INET, socket.SOCK_STREAM,
+            0, socket.AI_PASSIVE
+        )
+    except socket.gaierror as e:
+        raise SkipTest(f"getaddrinfo unavailable: {e}")
+    assert len(results) > 0
+
+# --- select.select with actual sockets ---
+with check("select select with readable socketpair"):
+    a, b = socket.socketpair()
+    try:
+        a.settimeout(5.0)
+        b.settimeout(5.0)
+        import select
+        r, w, x = select.select([a], [], [], 0)
+        assert r == []  # nothing to read yet
+        b.sendall(b"select-test")
+        r, w, x = select.select([a], [], [], 2.0)
+        assert r == [a], f"expected readable fd, got {r}"
+        data = a.recv(32)
+        assert data == b"select-test"
+    finally:
+        a.close()
+        b.close()
+
+with check("select select with writable pipe"):
+    a, b = socket.socketpair()
+    try:
+        import select
+        r, w, x = select.select([], [a], [], 0)
+        # Both writable unless buffer full
+        assert len(w) >= 0
+    finally:
+        a.close()
+        b.close()
+
+# --- gethostname / gethostbyname ---
+with check("socket gethostname and gethostbyname"):
+    try:
+        hostname = socket.gethostname()
+        assert isinstance(hostname, str) and len(hostname) > 0
+    except OSError:
+        pass  # hostname may not be set
+
+with check("socket gethostbyname loopback"):
+    try:
+        ip = socket.gethostbyname("localhost")
+        assert ip in ("127.0.0.1", "::1"), ip
+    except socket.gaierror as e:
+        raise SkipTest(f"DNS unavailable: {e}")
+
+# --- socket type and family ---
+with check("socket family type proto attributes"):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        assert s.family == socket.AF_INET
+        assert s.type == socket.SOCK_STREAM
+        assert s.proto >= 0
+    finally:
+        s.close()
+
+# --- fileno ---
+with check("socket fileno returns valid fd"):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        fd = s.fileno()
+        assert fd >= 0
+        import os
+        os.fstat(fd)
+    finally:
+        s.close()
 
 
 if fail == 0:

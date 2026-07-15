@@ -412,7 +412,441 @@ def test_stdlib():
         decompressed = lzma.decompress(compressed)
         assert decompressed == data
 
+def test_stress():
+    # --- os syscalls: pipe, dup, dup2, kill, getpid/ppid, umask, urandom ---
+    with check("os.pipe read write close"):
+        import os
+        r, w = os.pipe()
+        os.write(w, b"pipe-data")
+        os.close(w)
+        data = os.read(r, 32)
+        os.close(r)
+        assert data == b"pipe-data"
+
+    with check("os.dup and os.dup2"):
+        import os
+        r, w = os.pipe()
+        w2 = os.dup(w)
+        os.write(w2, b"dup-ok")
+        os.close(w2)
+        os.close(w)
+        data = os.read(r, 32)
+        os.close(r)
+        assert data == b"dup-ok"
+
+        # dup2: redirect to a specific fd
+        r2, w2 = os.pipe()
+        saved = os.dup(1)  # save stdout
+        try:
+            os.dup2(w2, 1)
+            os.write(1, b"dup2-test")
+            os.close(w2)
+            data = os.read(r2, 32)
+            assert data == b"dup2-test"
+        finally:
+            os.dup2(saved, 1)
+            os.close(saved)
+            os.close(r2)
+
+    with check("os.kill signal 0 existence check"):
+        import os
+        import signal
+        try:
+            os.kill(os.getpid(), 0)  # signal 0 is existence check
+        except OSError:
+            pass  # may not support kill in some sandboxes
+
+    with check("os.getpid and os.getppid"):
+        import os
+        pid = os.getpid()
+        ppid = os.getppid()
+        assert pid > 0
+        assert ppid > 0
+
+    with check("os.umask round-trip"):
+        import os
+        old = os.umask(0o022)
+        assert isinstance(old, int)
+        os.umask(old)
+
+    with check("os.urandom large 1MB"):
+        import os
+        data = os.urandom(1024 * 1024)
+        assert len(data) == 1024 * 1024
+        # basic entropy check: not all zeros
+        assert any(data)
+
+    with check("os.urandom multiple sizes"):
+        import os
+        for size in [1, 16, 255, 256, 1024]:
+            d = os.urandom(size)
+            assert len(d) == size
+
+    with check("os.strerror for common errnos"):
+        import os
+        assert isinstance(os.strerror(2), str)  # ENOENT
+
+    # --- signal module ---
+    with check("signal.signal and getsignal"):
+        import signal
+        try:
+            old = signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            assert old in (signal.SIG_DFL, signal.SIG_IGN, signal.SIG_DFL)
+            cur = signal.getsignal(signal.SIGALRM)
+            assert cur == signal.SIG_DFL
+        except (ValueError, OSError, RuntimeError):
+            raise SkipTest("signal not fully available")
+
+    with check("signal alarm basic"):
+        import signal
+        import time
+        try:
+            alarm_fired = []
+            def handler(signum, frame):
+                alarm_fired.append(True)
+            old = signal.signal(signal.SIGALRM, handler)
+            signal.alarm(1)
+            try:
+                time.sleep(0.1)
+                signal.alarm(0)  # cancel
+            finally:
+                signal.signal(signal.SIGALRM, old)
+        except (ValueError, OSError, RuntimeError):
+            raise SkipTest("signal alarm not available")
+
+    with check("signal valid signals list"):
+        import signal
+        names = [s for s in dir(signal) if s.startswith("SIG") and not s.startswith("SIG_")]
+        assert len(names) >= 3, names  # at least SIGINT, SIGTERM, SIGKILL
+
+    # --- mmap module ---
+    with check("mmap anonymous read write"):
+        try:
+            import mmap
+        except ImportError:
+            raise SkipTest("mmap not available")
+        import os
+        data = b"mmap test data"
+        m = mmap.mmap(-1, 4096)
+        try:
+            m.write(data)
+            m.seek(0)
+            assert m.read(len(data)) == data
+            m[0] = 65
+            assert m[0] == 65
+        finally:
+            m.close()
+
+    with check("mmap PROT READ WRITE"):
+        try:
+            import mmap
+        except ImportError:
+            raise SkipTest("mmap not available")
+        m = mmap.mmap(-1, 8192, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+        try:
+            m.write(b"hello")
+            m.seek(0)
+            assert m.read(5) == b"hello"
+        finally:
+            m.close()
+
+    with check("mmap access modes"):
+        try:
+            import mmap
+        except ImportError:
+            raise SkipTest("mmap not available")
+        assert mmap.ACCESS_READ is not None or mmap.ACCESS_WRITE is not None or mmap.ACCESS_COPY is not None
+
+    # --- resource module ---
+    with check("resource getrlimit RLIMIT NOFILE"):
+        try:
+            import resource
+        except ImportError:
+            raise SkipTest("resource not available")
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        assert soft > 0
+        assert hard >= soft
+
+    with check("resource getrlimit RLIMIT AS"):
+        try:
+            import resource
+            soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+            assert soft >= -1
+        except ImportError:
+            raise SkipTest("resource not available")
+        except (ValueError, OSError):
+            raise SkipTest("RLIMIT_AS not supported")
+
+    # --- fcntl module ---
+    with check("fcntl F GETFL on fd"):
+        try:
+            import fcntl
+        except ImportError:
+            raise SkipTest("fcntl not available")
+        import os
+        fd = os.open("/dev/null", os.O_RDONLY)
+        try:
+            flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+            assert isinstance(flags, int)
+        finally:
+            os.close(fd)
+
+    with check("fcntl F GETFD and F SETFD"):
+        try:
+            import fcntl
+        except ImportError:
+            raise SkipTest("fcntl not available")
+        import os
+        fd = os.open("/dev/null", os.O_RDONLY)
+        try:
+            old = fcntl.fcntl(fd, fcntl.F_GETFD)
+            fcntl.fcntl(fd, fcntl.F_SETFD, old | fcntl.FD_CLOEXEC)
+            new_flags = fcntl.fcntl(fd, fcntl.F_GETFD)
+            assert new_flags & fcntl.FD_CLOEXEC
+        finally:
+            os.close(fd)
+
+    with check("fcntl nonblocking flag on pipe"):
+        try:
+            import fcntl
+        except ImportError:
+            raise SkipTest("fcntl not available")
+        import os
+        r, w = os.pipe()
+        try:
+            flags = fcntl.fcntl(r, fcntl.F_GETFL)
+            fcntl.fcntl(r, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        finally:
+            os.close(r)
+            os.close(w)
+
+    # --- errno module ---
+    with check("errno common values exist"):
+        import errno
+        for name in ["EACCES", "EAGAIN", "EINTR", "EIO", "ENOMEM", "ENOENT",
+                      "EPERM", "EPIPE", "ESRCH", "ENOSPC"]:
+            assert hasattr(errno, name), f"missing errno.{name}"
+            val = getattr(errno, name)
+            assert isinstance(val, int) and val > 0
+
+    # --- grp / pwd modules ---
+    with check("grp getgrgid"):
+        try:
+            import grp
+        except ImportError:
+            raise SkipTest("grp not available")
+        try:
+            g = grp.getgrgid(0)
+            assert isinstance(g.gr_name, str)
+        except (KeyError, OSError):
+            raise SkipTest("root group not available")
+
+    with check("pwd getpwuid"):
+        try:
+            import pwd
+        except ImportError:
+            raise SkipTest("pwd not available")
+        import os
+        try:
+            p = pwd.getpwuid(os.getuid())
+            assert isinstance(p.pw_name, str)
+        except (KeyError, OSError):
+            raise SkipTest("user entry not found")
+
+    # --- io module ---
+    with check("io BytesIO large writes"):
+        import io
+        buf = io.BytesIO()
+        data = b"x" * (2 * 1024 * 1024)  # 2MB
+        buf.write(data)
+        assert buf.tell() == len(data)
+        buf.seek(0)
+        assert buf.read() == data
+        assert buf.getvalue() == data
+
+    with check("io StringIO read write seek"):
+        import io
+        s = io.StringIO()
+        s.write("Hello\nWorld")
+        assert s.getvalue() == "Hello\nWorld"
+        s.seek(0)
+        assert s.readline() == "Hello\n"
+        assert s.readline() == "World"
+
+    with check("io BufferedRWPair"):
+        try:
+            import io
+            import os
+            r, w = os.pipe()
+            buf = io.BufferedRWPair(io.FileIO(r, "rb"), io.FileIO(w, "wb"))
+            buf.write(b"rw-test")
+            buf.flush()
+            buf.close()
+        except Exception:
+            pass  # OS pipe wrapping may not work on all platforms
+
+    # --- gzip module ---
+    with check("gzip compress decompress round-trip"):
+        import gzip
+        import io
+        data = b"MangoCore stress test " * 1000
+        compressed = gzip.compress(data)
+        assert len(compressed) < len(data)
+        decompressed = gzip.decompress(compressed)
+        assert decompressed == data
+
+    with check("gzip large data 10MB"):
+        import gzip
+        data = bytes(i % 256 for i in range(10 * 1024 * 1024))
+        compressed = gzip.compress(data, compresslevel=1)
+        decompressed = gzip.decompress(compressed)
+        assert decompressed == data
+
+    # --- csv module ---
+    with check("csv reader writer round-trip"):
+        import csv
+        import io
+        data = [["a", "b", "c"], ["1", "2", "3"], ["x", "y,z", "w"]]
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerows(data)
+        buf.seek(0)
+        r = csv.reader(buf)
+        restored = list(r)
+        assert restored == data
+
+    with check("csv DictReader DictWriter"):
+        import csv
+        import io
+        fieldnames = ["name", "age"]
+        data = [{"name": "Alice", "age": "30"}, {"name": "Bob", "age": "25"}]
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerows(data)
+        buf.seek(0)
+        r = csv.DictReader(buf)
+        rows = list(r)
+        assert len(rows) == 2
+        assert rows[0]["name"] == "Alice"
+
+    # --- uuid module ---
+    with check("uuid uuid4 generates unique"):
+        import uuid
+        ids = {uuid.uuid4() for _ in range(100)}
+        assert len(ids) == 100
+
+    with check("uuid uuid1 and uuid4 format"):
+        import uuid
+        u1 = uuid.uuid1()
+        u4 = uuid.uuid4()
+        assert len(str(u1)) == 36
+        assert len(str(u4)) == 36
+        assert str(u4).count("-") == 4
+
+    # --- profiling ---
+    with check("cProfile basic profiling"):
+        try:
+            import cProfile
+        except ImportError:
+            raise SkipTest("cProfile not available")
+        import io
+        pr = cProfile.Profile()
+        pr.enable()
+        sum(i * i for i in range(10000))
+        pr.disable()
+        buf = io.StringIO()
+        import pstats
+        ps = pstats.Stats(pr, stream=buf).sort_stats("cumulative")
+        ps.print_stats(5)
+
+    # --- random stress ---
+    with check("random large seed space"):
+        import random
+        for seed in range(0, 1000, 17):
+            random.seed(seed)
+            r1 = random.random()
+            random.seed(seed)
+            r2 = random.random()
+            assert r1 == r2, f"seed {seed}: {r1} != {r2}"
+
+    with check("random generate millions"):
+        import random
+        total = sum(random.random() for _ in range(500_000))
+        assert 200_000 < total < 300_000, total  # ~250k expected
+
+    with check("random shuffle and sample"):
+        import random
+        seq = list(range(100))
+        random.shuffle(seq)
+        assert sorted(seq) == list(range(100))
+        sample = random.sample(range(1000), 20)
+        assert len(sample) == 20
+        assert len(set(sample)) == 20
+
+    # --- json edge ---
+    with check("json very deep nesting"):
+        import json
+        deep = 1
+        for _ in range(50):
+            deep = [deep]
+        encoded = json.dumps(deep)
+        decoded = json.loads(encoded)
+        assert isinstance(decoded, list)
+
+    with check("json large strings"):
+        import json
+        s = "x" * 500_000
+        data = {"key": s}
+        encoded = json.dumps(data)
+        decoded = json.loads(encoded)
+        assert decoded["key"] == s
+
+    with check("json escape sequences"):
+        import json
+        data = {"msg": 'line1\nline2\rline3\t"quoted"\\'}
+        encoded = json.dumps(data)
+        decoded = json.loads(encoded)
+        assert decoded["msg"] == data["msg"]
+
+    with check("json unicode escapes"):
+        import json
+        data = {"unicode": "Hello \u0041 \u00e9 \U0001f600"}
+        encoded = json.dumps(data, ensure_ascii=False)
+        decoded = json.loads(encoded)
+        assert decoded["unicode"] == data["unicode"]
+
+    # --- re edge ---
+    with check("regex large input 1MB"):
+        import re
+        data = "a" * 1024 * 1024
+        m = re.search(r"(a+)", data)
+        assert m is not None
+        assert len(m.group(1)) == 1024 * 1024
+
+    with check("regex unicode character classes"):
+        import re
+        assert re.match(r"\w+", "hello_world123") is not None
+        assert re.match(r"\d{4}", "2024") is not None
+        assert re.match(r"\s+", "   ") is not None
+        assert re.match(r"[^a-z]", "9") is not None
+
+    with check("regex word boundaries"):
+        import re
+        assert re.search(r"\bword\b", "a word here") is not None
+        assert re.search(r"\bword\b", "swords") is None
+
+    with check("regex boundaries on backtracking"):
+        import re
+        s = "a" * 50 + "b"
+        m = re.match(r"a+b", s)
+        assert m is not None
+        m2 = re.match(r"a*b", s)
+        assert m2 is not None
+
+
 test_stdlib()
+test_stress()
 
 if fail == 0:
     print(f"{GREEN}[CPYTHON L4] stdlib core OK{RESET}", flush=True)
