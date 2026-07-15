@@ -107,20 +107,18 @@ def main():
             fail = 1
             continue
 
-        print(f"  {BOLD}{layer}{RESET} {desc:25s} ", end='', flush=True)
+        print(f"{BOLD}── {layer} {desc} ──{RESET}")
         result = run_test(filepath)
 
         if result is None:
             print(f"  {RED}TIMEOUT{RESET}")
             fail += 1
-        elif result.returncode == 0:
-            print(f"  {GREEN}PASS{RESET}")
         else:
-            print(f"  {RED}FAIL{RESET} (exit={result.returncode})")
-            fail += 1
             for line in (result.stdout + result.stderr).splitlines():
                 if line.strip():
-                    print(f"    {line}")
+                    print(f"  {line}")
+            if result.returncode != 0:
+                fail += 1
 
         print()
 
