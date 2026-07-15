@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual env / deps
+deps/**/__pycache__/
+
+# Test artifacts
+compat/*_tmp/
+bench/*_tmp/
+
+# OpenCode session data
+.sisyphus/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
