@@ -3,8 +3,10 @@ __pycache__/
 *.py[cod]
 *.pyo
 
-# Virtual env / deps
-deps/**/__pycache__/
+# Virtual env / deps (keep requirements.txt)
+deps/*
+!deps/requirements.txt
+!deps/README.md
 
 # Test artifacts
 compat/*_tmp/

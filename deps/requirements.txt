@@ -1,0 +1,13 @@
+# Optional pure-Python dependencies — auto-installed by run_cpython.sh on startup.
+# If pip or network is unavailable, install silently fails → tests that need
+# these packages will SKIP rather than FAIL.
+#
+# Rules:
+#   - Pure Python ONLY (no .so / C extensions) — architecture-independent
+#   - Each package = one line
+#   - Use `--no-deps` for packages with heavy dependency trees
+#
+# Examples:
+#   requests
+#   pyyaml
+#   toml

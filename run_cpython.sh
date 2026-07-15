@@ -32,3 +32,9 @@ if [ "${1:-}" = "--exec" ]; then
         exec "$CPYTHON_PY" "$@"
     fi
 fi
+
+# ── Auto-install optional deps (best-effort, silent on failure) ──
+_req="$CPYTHON_ROOT/deps/requirements.txt"
+if [ -f "$_req" ] && [ -x "$CPYTHON_PY" ]; then
+    "$CPYTHON_PY" -m pip install --quiet --target="$CPYTHON_ROOT/deps" -r "$_req" 2>/dev/null || true
+fi
