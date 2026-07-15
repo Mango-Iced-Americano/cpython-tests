@@ -15,6 +15,12 @@ import sys
 import time
 
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(BENCH_DIR)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+_deps = os.path.join(REPO_ROOT, 'deps')
+if os.path.isdir(_deps) and _deps not in sys.path:
+    sys.path.insert(0, _deps)
 WARMUP_RUNS = 2
 MEASURE_RUNS = 5
 

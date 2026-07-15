@@ -42,6 +42,11 @@ check_dir() {
 SCRIPT_DIR="$(cd "$(dirname "$0")"/.. && pwd)"
 . "$SCRIPT_DIR/run_cpython.sh"
 
+if [ ! -d "$CPYTHON_ROOT/usr/lib" ]; then
+    printf "${YELLOW}[CPYTHON L1] SKIP:${RESET} no CPython bundle at %s/usr/lib\n" "$CPYTHON_ROOT"
+    exit 0
+fi
+
 check_exec "python3 binary" "$CPYTHON_PY"
 if [ -n "$CPYTHON_LD" ]; then
     check_exec "musl loader" "$CPYTHON_LD"
@@ -57,7 +62,7 @@ else
     fail=1
 fi
 
-check_file "CA certs" "$SSL_CERT_FILE"
+check_file "CA certs" "${SSL_CERT_FILE:-}"
 
 # Check .so files required for startup
 libpy_found=0

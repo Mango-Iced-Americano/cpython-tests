@@ -7,7 +7,7 @@ echo "#### OS COMP TEST GROUP START cpython-isolated ####"
 
 . "$SCRIPT_DIR/run_cpython.sh"
 
-python3 "$SCRIPT_DIR/compat/runner.py" "$@"
+"$CPYTHON_PY" "$SCRIPT_DIR/compat/runner.py" "$@"
 rc=$?
 
 echo "#### OS COMP TEST GROUP END cpython-isolated ####"
