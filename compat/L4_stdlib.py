@@ -2,6 +2,12 @@
 import sys
 from contextlib import contextmanager
 
+GREEN  = '\033[32m'
+RED    = '\033[31m'
+YELLOW = '\033[33m'
+BOLD   = '\033[1m'
+RESET  = '\033[0m'
+
 fail = 0
 
 class SkipTest(Exception):
@@ -11,14 +17,14 @@ class SkipTest(Exception):
 @contextmanager
 def check(name):
     global fail
-    print(f"[CPYTHON L6] test: {name}", flush=True)
+    print(f"{BOLD}[CPYTHON L4] test:{RESET} {name}", flush=True)
     try:
         yield
-        print(f"[CPYTHON L6] test: {name} PASS", flush=True)
+        print(f"{BOLD}[CPYTHON L4] test:{RESET} {name} {GREEN}PASS{RESET}", flush=True)
     except SkipTest as e:
-        print(f"[CPYTHON L6] test: {name} SKIP ({e})", flush=True)
+        print(f"{BOLD}[CPYTHON L4] test:{RESET} {name} {YELLOW}SKIP ({e}){RESET}", flush=True)
     except Exception as e:
-        print(f"[CPYTHON L6] test: {name} FAIL ({e})", flush=True)
+        print(f"{BOLD}[CPYTHON L4] test:{RESET} {name} {RED}FAIL ({e}){RESET}", flush=True)
         fail = 1
 
 def test_stdlib():
@@ -409,8 +415,8 @@ def test_stdlib():
 test_stdlib()
 
 if fail == 0:
-    print("[CPYTHON L6] stdlib core OK", flush=True)
+    print(f"{GREEN}[CPYTHON L4] stdlib core OK{RESET}", flush=True)
 else:
-    print("[CPYTHON L6] stdlib core FAIL", flush=True)
+    print(f"{RED}[CPYTHON L4] stdlib core FAIL{RESET}", flush=True)
 
 sys.exit(fail)

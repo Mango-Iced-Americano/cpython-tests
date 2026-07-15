@@ -6,9 +6,15 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 
+GREEN  = '\033[32m'
+RED    = '\033[31m'
+YELLOW = '\033[33m'
+BOLD   = '\033[1m'
+RESET  = '\033[0m'
+
 fail = 0
-PREFIX = "[CPYTHON L9]"
-REQUIRE_NET = os.environ.get("CPYTHON_L9_REQUIRE_NET") == "1"
+PREFIX = "[CPYTHON L8]"
+REQUIRE_NET = os.environ.get("CPYTHON_L8_REQUIRE_NET") == "1"
 
 CA_FILE = os.environ.get("SSL_CERT_FILE", "")
 if not CA_FILE:
@@ -29,14 +35,14 @@ class SkipTest(Exception):
 @contextmanager
 def check(name):
     global fail
-    print(f"{PREFIX} test: {name}", flush=True)
+    print(f"{BOLD}{PREFIX} test:{RESET} {name}", flush=True)
     try:
         yield
-        print(f"{PREFIX} test: {name} PASS", flush=True)
+        print(f"{BOLD}{PREFIX} test:{RESET} {name} {GREEN}PASS{RESET}", flush=True)
     except SkipTest as e:
-        print(f"{PREFIX} test: {name} SKIP ({e})", flush=True)
+        print(f"{BOLD}{PREFIX} test:{RESET} {name} {YELLOW}SKIP ({e}){RESET}", flush=True)
     except Exception as e:
-        print(f"{PREFIX} test: {name} FAIL ({type(e).__name__}: {e})", flush=True)
+        print(f"{BOLD}{PREFIX} test:{RESET} {name} {RED}FAIL ({type(e).__name__}: {e}){RESET}", flush=True)
         fail = 1
 
 
@@ -275,5 +281,8 @@ with check("layer12 socket shutdown"):
         b.close()
 
 
-print(f"{PREFIX} RESULT {'PASS' if fail == 0 else 'FAIL'}", flush=True)
+if fail == 0:
+    print(f"{GREEN}{PREFIX} RESULT PASS{RESET}", flush=True)
+else:
+    print(f"{RED}{PREFIX} RESULT FAIL{RESET}", flush=True)
 sys.exit(fail)
